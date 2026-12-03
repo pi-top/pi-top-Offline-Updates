@@ -83,8 +83,16 @@ jobs:
           sudo update-binfmts --enable qemu-aarch64
 
           sudo systemd-nspawn --pipe --bind "$PWD":/packages --bind /usr/bin/qemu-arm-static:/usr/bin/qemu-arm-static -D "${{ env.MOUNT_POINT }}" /bin/bash << EOF
+            set -euo pipefail
+
+            # No systemd in the container: drop dpkg hooks such as the update
+            # monitor's 'systemctl start', which otherwise abort every upgrade
+            echo '#clear DPkg::Pre-Invoke;' > /etc/apt/apt.conf.d/99zz-usb-setup-build
+
             # Update system and download packages
             apt update
+            # Kernel pin first, so the upgrade takes pi-top's approved kernel
+            DEBIAN_FRONTEND=noninteractive apt install -y pt-os-kernel-pin
             DEBIAN_FRONTEND=noninteractive apt dist-upgrade -y
             DEBIAN_FRONTEND=noninteractive apt autoremove -y
             cd /packages
