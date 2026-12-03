@@ -35,7 +35,7 @@ download_package() {
         downloaded_file_has_correct_version=$(echo "${downloaded_file}" | grep "${package_version}" || true)
         if [ -n "${downloaded_file_has_correct_version}" ]; then
             echo "Package ${package_name} already downloaded with version ${package_version}: ${downloaded_file}. Skipping..."
-            continue
+            return
         else
             echo "Older version for package ${package_name} found: ${downloaded_file}. Removing..."
             rm -f "${downloaded_file}"
@@ -43,47 +43,79 @@ download_package() {
     fi
 
     echo "Downloading ${package}..."
-    DOWNLOAD_CMD="apt download ${package} &>/dev/null"
-    CMD_OUTPUT=$(eval "${DOWNLOAD_CMD}")
-    # Retry on failure
-    if [ $? -ne 0 ]; then
-        echo "Failed to download package ${package}. Retrying ..."
-        sleep 1
-
-        # Retry a few times before giving up
-        for i in {1..10}; do
-            # After a few attempts, try to download the latest version
-            if [ $i -eq 7 ]; then
-                DOWNLOAD_CMD="apt download ${package_name} &>/dev/null"
-                echo "Failed to download package ${package}. Retrying with latest version..."
-            fi
-            CMD_OUTPUT=$(eval "${DOWNLOAD_CMD}")
-            echo "Downloading ${package_name}, retry ${i}..."
-            if [ $? -eq 0 ]; then
-                echo "Downloading ${package_name}, retry ${i}: success!"
-                break
-            fi
-
-            # On failure, log package name
-            if [ $i -eq 10 ]; then
-                echo "Failed to download package ${package_name}. Skipping..."
-                echo "${package}" >>"${ERROR_LOG}"
-            fi
-
-            sleep 1
-        done
+    if apt-get download "${package}" &>/dev/null; then
+        return
     fi
+    echo "Failed to download package ${package}. Retrying ..."
+
+    # After a few attempts, take the latest version instead
+    local i target
+    for i in {1..10}; do
+        sleep 1
+        target="${package}"
+        [ "${i}" -ge 7 ] && target="${package_name}"
+        if apt-get download "${target}" &>/dev/null; then
+            echo "Downloading ${target}, retry ${i}: success!"
+            return
+        fi
+        echo "Downloading ${target}, retry ${i}: failed"
+    done
+
+    echo "Failed to download package ${package_name}. Skipping..."
+    echo "${package}" >>"${ERROR_LOG}"
 }
 
 download_packages() {
     cd "${PACKAGES_FOLDER}"
-    while IFS= read -r package; do
+
+    # One apt call for everything: each apt start is slow under emulation.
+    # apt names every version it can't find and downloads nothing, so drop
+    # those and retry; they go through download_package one at a time.
+    local batch=() fallback=() gone=() output attempt
+    mapfile -t batch <"${PACKAGES_FILE}"
+    for attempt in 1 2 3 4 5; do
+        [ ${#batch[@]} -eq 0 ] && break
+        if output=$(apt-get download "${batch[@]}" 2>&1); then
+            batch=()
+            break
+        fi
+        mapfile -t gone < <(
+            sed -nE "s/^E: Version '([^']+)' for '([^']+)' was not found$/\2=\1/p" <<<"${output}"
+            sed -nE "s/^E: Can't find a source to download version '([^']+)' of '([^':]+)(:[^']+)?'$/\2=\1/p" <<<"${output}"
+            sed -nE "s/^E: Unable to locate package ([^ ]+)$/\1=/p" <<<"${output}"
+        )
+        if [ ${#gone[@]} -eq 0 ]; then
+            echo "Batch download failed (attempt ${attempt}):"
+            tail -5 <<<"${output}"
+            sleep 5
+            continue
+        fi
+        echo "Not in any repository at that version: ${gone[*]}"
+        local remaining=() package entry skip
+        for package in "${batch[@]}"; do
+            skip=
+            for entry in "${gone[@]}"; do
+                if [ "${package}" = "${entry}" ] || [ "${package%%=*}=" = "${entry}" ]; then
+                    skip=1
+                    fallback+=("${package}")
+                    break
+                fi
+            done
+            [ -z "${skip}" ] && remaining+=("${package}")
+        done
+        batch=("${remaining[@]}")
+    done
+    # Batch still failing: fetch what's left one at a time
+    fallback+=("${batch[@]}")
+
+    for package in "${fallback[@]}"; do
         download_package "${package}" &
         # Limit number of parallel downloads to 4
         while [ $(jobs | wc -l) -ge 4 ]; do
             sleep 0.5
         done
-    done <"${PACKAGES_FILE}"
+    done
+    wait
     cd "${CURR_FOLDER}"
 }
 
