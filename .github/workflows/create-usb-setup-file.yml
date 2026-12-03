@@ -88,6 +88,9 @@ jobs:
             # No systemd in the container: drop dpkg hooks such as the update
             # monitor's 'systemctl start', which otherwise abort every upgrade
             echo '#clear DPkg::Pre-Invoke;' > /etc/apt/apt.conf.d/99zz-usb-setup-build
+            # An initramfs needs the root device, which the container doesn't have
+            dpkg-divert --local --rename --add /usr/sbin/update-initramfs
+            ln -s /bin/true /usr/sbin/update-initramfs
 
             # Update system and download packages
             apt update
