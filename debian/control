@@ -21,6 +21,8 @@ Depends:
  udev,
 # provides 'findmnt' to find the device mounted in a folder
  util-linux (>=2.36.1),
+# provides 'pkill' to stop automatic updates
+ procps,
 Description: pi-top USB Configuration Tool
  Easily configure a pi-top device using a USB drive.
  .

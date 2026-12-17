@@ -1,6 +1,7 @@
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import gettempdir, mkdtemp
 from typing import Dict, List
 
 from pitop.common.command_runner import run_command
@@ -8,6 +9,24 @@ from pitop.common.command_runner import run_command
 from pi_top_usb_setup.utils import get_linux_distro
 
 logger = logging.getLogger(__name__)
+
+
+EXTRACTION_DIR_PREFIX = "pt-usb-setup-"
+
+
+def create_extraction_dir() -> str:
+    return mkdtemp(prefix=EXTRACTION_DIR_PREFIX)
+
+
+def is_extraction_dir(directory: str) -> bool:
+    """Whether the app created this directory, so it's safe to delete.
+
+    USB drives are mounted in /tmp too, and can hold an extracted bundle.
+    """
+    path = Path(directory)
+    return path.parent == Path(gettempdir()) and path.name.startswith(
+        EXTRACTION_DIR_PREFIX
+    )
 
 
 def get_default_certificate_paths() -> Dict[str, Dict[str, str]]:
@@ -106,3 +125,15 @@ class UsbSetupStructure:
     @classmethod
     def is_valid_directory(cls, directory: str) -> bool:
         return cls(directory).is_valid()
+
+    @classmethod
+    def resolve_directory(cls, directory: str) -> str:
+        """Older versions restart the app with the setup folder itself."""
+        path = Path(directory)
+        if (
+            not cls.is_valid_directory(directory)
+            and path.name == cls.SETUP_FOLDER
+            and cls.is_valid_directory(str(path.parent))
+        ):
+            return str(path.parent)
+        return directory
