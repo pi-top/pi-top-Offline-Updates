@@ -1,12 +1,119 @@
+import fcntl
 import logging
 import os
+import time
 from pathlib import Path
 from typing import Callable, Optional
 
+from pitop.common.command_runner import run_command
+
 from pi_top_usb_setup.exceptions import NotAnAptRepository
-from pi_top_usb_setup.utils import Process
+from pi_top_usb_setup.utils import Process, systemctl
 
 logger = logging.getLogger(__name__)
+
+
+AUTOMATIC_UPDATES_SERVICE = "pt-unattended-upgrades"
+APT_LOCKS = (
+    "/var/lib/dpkg/lock-frontend",
+    "/var/lib/dpkg/lock",
+    "/var/lib/apt/lists/lock",
+    "/var/cache/apt/archives/lock",
+)
+# An install pass in progress can't be interrupted safely, so wait it out
+WAIT_FOR_APT_TIMEOUT = 7200
+WAIT_FOR_APT_INTERVAL = 5
+# Old pt-os-update-monitor versions don't set these, and there's no one
+# to answer a conffile prompt
+DPKG_OPTIONS = "--force-confdef --force-confold"
+APT_OPTIONS = (
+    "-o DPkg::Lock::Timeout=600"
+    ' -o Dpkg::Options::="--force-confdef"'
+    ' -o Dpkg::Options::="--force-confold"'
+)
+
+
+def apt_is_locked() -> bool:
+    for lock in APT_LOCKS:
+        if not os.path.exists(lock):
+            continue
+        fd = os.open(lock, os.O_RDWR)
+        try:
+            fcntl.lockf(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.lockf(fd, fcntl.LOCK_UN)
+        except OSError:
+            return True
+        finally:
+            os.close(fd)
+    return False
+
+
+def stop_unattended_upgrade() -> None:
+    """unattended-upgrade exits on SIGTERM once its current install pass is done."""
+    try:
+        run_command(
+            "pkill --signal SIGTERM -f /usr/bin/unattended-upgrade",
+            timeout=5,
+            check=False,
+        )
+    except Exception as e:
+        logger.error(f"Error stopping unattended-upgrade: {e}")
+
+
+def automatic_update_is_running() -> bool:
+    # it also runs short apt jobs that unattended-upgrade's SIGTERM doesn't stop
+    try:
+        state = run_command(
+            "systemctl is-active apt-daily-upgrade.service", timeout=5, check=False
+        )
+    except Exception as e:
+        logger.error(f"Error checking apt-daily-upgrade: {e}")
+        return False
+    return state.strip() in ("active", "activating", "deactivating")
+
+
+def apt_is_busy() -> bool:
+    return apt_is_locked() or automatic_update_is_running()
+
+
+def pause_automatic_updates() -> None:
+    logger.info("Pausing automatic updates...")
+    systemctl("stop", AUTOMATIC_UPDATES_SERVICE)
+    # only downloads, safe to stop at any point
+    systemctl("stop", "apt-daily")
+    stop_unattended_upgrade()
+
+
+def resume_automatic_updates() -> None:
+    if systemctl("is-enabled", AUTOMATIC_UPDATES_SERVICE) == "enabled":
+        logger.info("Resuming automatic updates...")
+        systemctl("start", AUTOMATIC_UPDATES_SERVICE)
+
+
+def make_way_for_update(
+    on_waiting: Optional[Callable[[bool], None]] = None,
+    timeout: int = WAIT_FOR_APT_TIMEOUT,
+) -> None:
+    """Pauses automatic updates and waits until apt is free."""
+    pause_automatic_updates()
+    if not apt_is_busy():
+        return
+
+    logger.info("Waiting for another update to finish...")
+    if callable(on_waiting):
+        on_waiting(True)
+    try:
+        deadline = time.monotonic() + timeout
+        while apt_is_busy():
+            if time.monotonic() > deadline:
+                raise Exception(f"Another update was still running after {timeout}s")
+            time.sleep(WAIT_FOR_APT_INTERVAL)
+            # an already started apt-daily-upgrade can launch it after the pause
+            stop_unattended_upgrade()
+        logger.info("Other update finished")
+    finally:
+        if callable(on_waiting):
+            on_waiting(False)
 
 
 class CustomAptSource:
@@ -35,6 +142,7 @@ class SystemUpdater:
         apt_repository: Optional[str] = None,
         on_progress: Optional[Callable] = None,
         on_error: Optional[Callable] = None,
+        on_waiting: Optional[Callable[[bool], None]] = None,
     ) -> None:
         self.apt_repository = apt_repository
         if (
@@ -46,6 +154,7 @@ class SystemUpdater:
             )
         self.on_progress = on_progress
         self.on_error = on_error
+        self.on_waiting = on_waiting
 
     def _message_handler(self, message):
         # Handle APT messages to provide relevant information to user
@@ -63,29 +172,40 @@ class SystemUpdater:
         else:
             logger.debug(f"Unsupported APT message type: {type}")
 
+    def _run(self, cmd: str) -> None:
+        env = os.environ.copy()
+        env["DEBIAN_FRONTEND"] = "noninteractive"
+        exit_code = Process(
+            cmd,
+            timeout=3600,
+            stderr_callback=self.on_error,
+            stdout_callback=self._message_handler,
+        ).run(environment=env)
+        if exit_code != 0:
+            raise Exception(f"Command '{cmd}' exited with code '{exit_code}'")
+
     def _run_cmd(self, cmd: str) -> None:
-        def updates_env():
-            env = os.environ.copy()
-            env["DEBIAN_FRONTEND"] = "noninteractive"
-            return env
+        # automatic updates restart between passes, so check before every command
+        make_way_for_update(on_waiting=self.on_waiting)
 
         with CustomAptSource(self.apt_repository) as apt_source:
+            cmd += f" {APT_OPTIONS}"
             if apt_source:
                 cmd += f' -o Dir::Etc::sourcelist="{apt_source}" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0"'
 
             # Send status reports to stdout
             cmd += " -o APT::Status-Fd=1"
 
-            exit_code = Process(
-                cmd,
-                timeout=3600,
-                stderr_callback=self.on_error,
-                stdout_callback=self._message_handler,
-            ).run(environment=updates_env())
-            if exit_code != 0:
-                raise Exception(f"Command '{cmd}' exited with code '{exit_code}'")
+            self._run(cmd)
 
     def update(self) -> None:
+        make_way_for_update(on_waiting=self.on_waiting)
+        # finish anything an interrupted install left half-configured; a failure
+        # here may be what the update fixes, so carry on and let apt decide
+        try:
+            self._run(f"dpkg --configure -a {DPKG_OPTIONS}")
+        except Exception as e:
+            logger.warning(f"{e}; continuing with the update")
         self._run_cmd("apt-get update")
 
     def upgrade_package(self, package_name) -> None:

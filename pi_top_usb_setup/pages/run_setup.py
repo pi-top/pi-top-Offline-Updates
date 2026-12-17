@@ -20,7 +20,7 @@ from pi_top_usb_setup.exceptions import (
 )
 from pi_top_usb_setup.file_structure import MountPointStructure, UsbSetupStructure
 from pi_top_usb_setup.operations import CoreOperations, MountPointOperations
-from pi_top_usb_setup.system_updater import SystemUpdater
+from pi_top_usb_setup.system_updater import SystemUpdater, resume_automatic_updates
 from pi_top_usb_setup.utils import (
     RestartingSystemdService,
     get_package_version,
@@ -107,10 +107,12 @@ class RunSetupPage(Component, HasGutterIcons):
                 "certificate_progress": 0,
                 "network_progress": 0,
                 "copy_progress": 0,
+                "waiting_for_other_update": False,
             },
             **kwargs,
         )
 
+        self.paused_automatic_updates = False
         self.state_manager = None
         try:
             self.state_manager = StateManager("pi-top-usb-setup")
@@ -138,6 +140,7 @@ class RunSetupPage(Component, HasGutterIcons):
             raise e
 
         self._wait_text = TextWithDots("Please wait")
+        self._other_update_text = TextWithDots("Finishing another update")
         self.text_component = self.create_child(
             Text,
             text=self._text(),
@@ -184,10 +187,14 @@ class RunSetupPage(Component, HasGutterIcons):
 
             self.state.update({"run_state": RunStates.DONE})
         except RestartingSystemdService:
+            # the restarted app resumes automatic updates when it's done
             logger.warning("Restarting systemd service, exiting ...")
             return
         except Exception as e:
             logger.error(f"{e}")
+
+        if self.paused_automatic_updates:
+            resume_automatic_updates()
 
         if callable(self.on_complete):
             message = "Device setup is complete! Press any button to exit."
@@ -253,7 +260,11 @@ class RunSetupPage(Component, HasGutterIcons):
                     {"apt_progress": percentage}
                 ),
                 on_error=lambda message: logger.error(f"{message}"),
+                on_waiting=lambda waiting: self.state.update(
+                    {"waiting_for_other_update": waiting}
+                ),
             )
+            self.paused_automatic_updates = True
 
             version_before_update = get_package_version("pi-top-usb-setup")
             logger.info(
@@ -478,6 +489,9 @@ class RunSetupPage(Component, HasGutterIcons):
 
     def _text(self):
         run_state = self.state.get("run_state")
+        if self.state.get("waiting_for_other_update"):
+            return str(self._other_update_text)
+
         # If the USB device is still connected ...
         if (
             run_state == RunStates.UPDATING_SYSTEM
