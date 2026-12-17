@@ -2,7 +2,6 @@ import logging
 import os
 from enum import Enum
 from pathlib import Path
-from tempfile import mkdtemp
 from threading import Thread
 from typing import Callable
 
@@ -18,7 +17,12 @@ from pi_top_usb_setup.exceptions import (
     NotAnAptRepository,
     NotEnoughSpaceException,
 )
-from pi_top_usb_setup.file_structure import MountPointStructure, UsbSetupStructure
+from pi_top_usb_setup.file_structure import (
+    MountPointStructure,
+    UsbSetupStructure,
+    create_extraction_dir,
+    is_extraction_dir,
+)
 from pi_top_usb_setup.operations import CoreOperations, MountPointOperations
 from pi_top_usb_setup.system_updater import SystemUpdater, resume_automatic_updates
 from pi_top_usb_setup.utils import (
@@ -130,7 +134,7 @@ class RunSetupPage(Component, HasGutterIcons):
                 logger.info(
                     f"There's no JSON file in '{folder}'; creating a temporary directory for extracting the setup bundle..."
                 )
-                folder = mkdtemp()
+                folder = create_extraction_dir()
             self.extracted_fs = UsbSetupStructure(folder)
 
             self.core_operations = CoreOperations(self.extracted_fs)
@@ -195,6 +199,9 @@ class RunSetupPage(Component, HasGutterIcons):
 
         if self.paused_automatic_updates:
             resume_automatic_updates()
+
+        if is_extraction_dir(self.extracted_fs.directory):
+            self.core_operations.cleanup()
 
         if callable(self.on_complete):
             message = "Device setup is complete! Press any button to exit."
@@ -287,7 +294,7 @@ class RunSetupPage(Component, HasGutterIcons):
                     f"Package 'pi-top-usb-setup' was updated from '{version_before_update}' to '{version_after_update}', restarting app..."
                 )
                 restart_service_and_skip_user_confirmation_dialog(
-                    mount_point=str(self.extracted_fs.folder())
+                    mount_point=self.extracted_fs.directory
                 )
                 raise RestartingSystemdService
 

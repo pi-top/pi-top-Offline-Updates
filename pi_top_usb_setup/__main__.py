@@ -47,6 +47,8 @@ def main(
         mount_point = find_mount_point(mount_point_or_device)
         logger.info(f"Mount point for {mount_point_or_device} is {mount_point}")
 
+    mount_point = UsbSetupStructure.resolve_directory(mount_point)
+
     # check whether we received a mount point where we need to extract the setup file
     # or a path where the USB setup file is already extracted
     if not UsbSetupStructure.is_valid_directory(

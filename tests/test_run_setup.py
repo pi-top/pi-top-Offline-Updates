@@ -1,3 +1,4 @@
+import os
 import sys
 from unittest.mock import MagicMock
 
@@ -61,7 +62,7 @@ def run_setup(mocker):
 
 
 @pytest.fixture
-def page(run_setup):
+def page(run_setup, tmp_path):
     page = run_setup.RunSetupPage.__new__(run_setup.RunSetupPage)
     page.state = FakeState(
         {"run_state": run_setup.RunStates.INIT, "error": run_setup.AppErrors.NONE}
@@ -69,7 +70,8 @@ def page(run_setup):
     page.paused_automatic_updates = False
     page.on_complete = MagicMock()
     page.core_operations = MagicMock(requires_reboot=False)
-    page.extracted_fs = MagicMock()
+    # a bundle that was already extracted on the USB drive
+    page.extracted_fs = MagicMock(directory=str(tmp_path / "sda1"))
     page.mount_point_operations = MagicMock(usb_drive_is_present=False)
     page._should_run = lambda stage: stage == run_setup.ConfigFileKeys.INSTALL_UPDATE
     page._extract_file = MagicMock()
@@ -173,3 +175,53 @@ def test_on_waiting_updates_the_page_state(run_setup, page):
 
     assert seen[0].startswith("Please wait")
     assert seen[1].startswith("Finishing another update")
+
+
+def test_restart_passes_the_directory_the_new_instance_can_use(run_setup, page):
+    run_setup.get_package_version.side_effect = ["1.0", "2.0"]
+
+    page.run_setup()
+
+    run_setup.restart_service_and_skip_user_confirmation_dialog.assert_called_once_with(
+        mount_point=page.extracted_fs.directory
+    )
+    page.core_operations.cleanup.assert_not_called()
+
+
+@pytest.fixture
+def extraction_dir(run_setup, page):
+    from pi_top_usb_setup.file_structure import create_extraction_dir
+
+    directory = create_extraction_dir()
+    page.extracted_fs.directory = directory
+    yield directory
+    os.rmdir(directory)
+
+
+def test_extracted_bundle_is_deleted_when_setup_ends(run_setup, page, extraction_dir):
+    page.run_setup()
+
+    page.core_operations.cleanup.assert_called_once()
+
+
+def test_extracted_bundle_is_deleted_after_a_failure(run_setup, page, extraction_dir):
+    run_setup.SystemUpdater.return_value.upgrade.side_effect = Exception("boom")
+
+    page.run_setup()
+
+    page.core_operations.cleanup.assert_called_once()
+    assert "E2" in message(page)
+
+
+def test_restart_keeps_the_extracted_bundle(run_setup, page, extraction_dir):
+    run_setup.get_package_version.side_effect = ["1.0", "2.0"]
+
+    page.run_setup()
+
+    page.core_operations.cleanup.assert_not_called()
+
+
+def test_bundle_on_the_usb_drive_is_never_deleted(run_setup, page):
+    page.run_setup()
+
+    page.core_operations.cleanup.assert_not_called()
