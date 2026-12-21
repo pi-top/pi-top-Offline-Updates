@@ -247,7 +247,7 @@ def test_kernel_update_asks_for_a_restart(run_setup, page):
     page.run_setup()
 
     assert finish(page) == {
-        "message": "Device setup is complete! Press any button to restart.",
+        "message": "Device setup is complete! Remove the USB drive, then press any button to restart.",
         "requires_reboot": True,
     }
 
@@ -256,7 +256,7 @@ def test_no_restart_when_nothing_needs_it(run_setup, page):
     page.run_setup()
 
     assert finish(page) == {
-        "message": "Device setup is complete! Press any button to exit.",
+        "message": "Device setup is complete! Remove the USB drive, then press any button to exit.",
         "requires_reboot": False,
     }
 

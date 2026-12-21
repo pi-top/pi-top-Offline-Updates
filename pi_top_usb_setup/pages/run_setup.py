@@ -129,9 +129,14 @@ def finish_message(error: AppErrors, restart: bool) -> str:
         return UPDATE_ERROR_MESSAGE
     if error == AppErrors.UNSUPPORTED_OS:
         return UNSUPPORTED_OS_MESSAGE
-    text = ERROR_MESSAGES.get(error, "Device setup is complete!")
-    prompt = "Press any button to restart." if restart else "Press any button to exit."
-    return f"{text} {prompt}"
+    action = "restart" if restart else "exit"
+    if error == AppErrors.NONE:
+        # otherwise it asks to set up again when the pi-top restarts
+        return (
+            "Device setup is complete! Remove the USB drive, "
+            f"then press any button to {action}."
+        )
+    return f"{ERROR_MESSAGES[error]} Press any button to {action}."
 
 
 class RunSetupPage(Component, HasGutterIcons):
