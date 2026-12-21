@@ -191,6 +191,8 @@ def test_update_makes_way_and_repairs_dpkg_before_apt(system_updater, updater):
     system_updater.make_way_for_update.assert_called()
     assert commands(process)[0] == "dpkg --configure -a --force-confdef --force-confold"
     assert commands(process)[1].startswith("apt-get update ")
+    assert commands(process)[2].startswith("apt-get install -f -y ")
+    assert 'Dir::Etc::sourceparts="-"' in commands(process)[2]
 
 
 @pytest.mark.parametrize(
@@ -205,7 +207,7 @@ def test_apt_commands_wait_for_the_lock_and_keep_old_conffiles(
 
     apt_cmd = commands(process)[-1]
     # every apt command makes way first; update() also does before dpkg
-    expected = 2 if method == "update" else 1
+    expected = 3 if method == "update" else 1
     assert system_updater.make_way_for_update.call_count == expected
     assert "-o DPkg::Lock::Timeout=600" in apt_cmd
     assert '-o Dpkg::Options::="--force-confold"' in apt_cmd
@@ -215,11 +217,12 @@ def test_apt_commands_wait_for_the_lock_and_keep_old_conffiles(
 
 def test_update_carries_on_when_dpkg_configure_fails(system_updater, updater):
     instance, process = updater
-    process.return_value.run.side_effect = [1, 0]
+    process.return_value.run.side_effect = [1, 0, 0]
 
     instance.update()
 
     assert commands(process)[1].startswith("apt-get update ")
+    assert commands(process)[2].startswith("apt-get install -f -y ")
 
 
 def test_failed_command_raises(updater):
