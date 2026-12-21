@@ -1,4 +1,6 @@
 import logging
+import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import gettempdir, mkdtemp
@@ -12,6 +14,9 @@ logger = logging.getLogger(__name__)
 
 
 EXTRACTION_DIR_PREFIX = "pt-usb-setup-"
+# mkdtemp's default name, which versions before 0.4.1 extract into and hand
+# over when they restart into this one
+OLD_EXTRACTION_DIR = re.compile(r"^tmp[a-z0-9_]{8}$")
 
 
 def create_extraction_dir() -> str:
@@ -24,8 +29,13 @@ def is_extraction_dir(directory: str) -> bool:
     USB drives are mounted in /tmp too, and can hold an extracted bundle.
     """
     path = Path(directory)
-    return path.parent == Path(gettempdir()) and path.name.startswith(
-        EXTRACTION_DIR_PREFIX
+    if path.parent != Path(gettempdir()) or os.path.ismount(path):
+        return False
+    if path.name.startswith(EXTRACTION_DIR_PREFIX):
+        return True
+    return (
+        bool(OLD_EXTRACTION_DIR.match(path.name))
+        and (path / UsbSetupStructure.SETUP_FOLDER).is_dir()
     )
 
 
