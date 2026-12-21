@@ -228,3 +228,49 @@ def test_failed_command_raises(updater):
 
     with pytest.raises(Exception, match="exited with code '100'"):
         instance.upgrade()
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        (
+            "After this operation, 1567 MB of additional disk space will be used.",
+            1567 * 10**6,
+        ),
+        ("After this operation, 12.5 kB of additional disk space will be used.", 12500),
+        (
+            "After this operation, 1,234 kB of additional disk space will be used.",
+            1234000,
+        ),
+        (
+            "After this operation, 2.1 GB of additional disk space will be used.",
+            2.1 * 10**9,
+        ),
+        ("After this operation, 512 B of additional disk space will be used.", 512),
+        ("After this operation, 210 MB disk space will be freed.", 0),
+        ("0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.", 0),
+    ],
+)
+def test_parse_space_needed(system_updater, line, expected):
+    output = (
+        f"Reading package lists...\n{line}\nDo you want to continue? [Y/n] N\nAbort.\n"
+    )
+    assert system_updater.parse_space_needed(output) == int(expected)
+
+
+def test_space_needed_asks_apt_and_tolerates_its_no(system_updater, updater):
+    instance, process = updater
+
+    def run(environment):
+        callback = process.call_args.kwargs["stdout_callback"]
+        callback(
+            "After this operation, 300 MB of additional disk space will be used.\n"
+        )
+        return 1
+
+    process.return_value.run.side_effect = run
+
+    assert instance.space_needed() == 300 * 10**6
+    assert commands(process)[0].startswith("apt-get dist-upgrade --assume-no ")
+    environment = process.return_value.run.call_args.kwargs["environment"]
+    assert environment["LC_ALL"] == "C"

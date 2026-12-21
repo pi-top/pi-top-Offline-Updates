@@ -1,6 +1,7 @@
 import fcntl
 import logging
 import os
+import re
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -31,6 +32,20 @@ APT_OPTIONS = (
     ' -o Dpkg::Options::="--force-confdef"'
     ' -o Dpkg::Options::="--force-confold"'
 )
+# apt's own estimate, printed before it asks to continue
+SPACE_ESTIMATE = re.compile(
+    r"After this operation, ([\d.,]+) ?([kMGT]?)B "
+    r"(of additional disk space will be used|disk space will be freed)"
+)
+SIZE_UNITS = {"": 1, "k": 10**3, "M": 10**6, "G": 10**9, "T": 10**12}
+
+
+def parse_space_needed(apt_output: str) -> int:
+    match = SPACE_ESTIMATE.search(apt_output)
+    if not match or match.group(3) == "disk space will be freed":
+        return 0
+    size = float(match.group(1).replace(",", ""))
+    return int(size * SIZE_UNITS[match.group(2)])
 
 
 def apt_is_locked() -> bool:
@@ -172,19 +187,30 @@ class SystemUpdater:
         else:
             logger.debug(f"Unsupported APT message type: {type}")
 
-    def _run(self, cmd: str) -> None:
+    def _run(
+        self,
+        cmd: str,
+        stdout_callback: Optional[Callable] = None,
+        check: bool = True,
+    ) -> None:
         env = os.environ.copy()
         env["DEBIAN_FRONTEND"] = "noninteractive"
+        env["LC_ALL"] = "C"
         exit_code = Process(
             cmd,
             timeout=3600,
             stderr_callback=self.on_error,
-            stdout_callback=self._message_handler,
+            stdout_callback=stdout_callback or self._message_handler,
         ).run(environment=env)
-        if exit_code != 0:
+        if check and exit_code != 0:
             raise Exception(f"Command '{cmd}' exited with code '{exit_code}'")
 
-    def _run_cmd(self, cmd: str) -> None:
+    def _run_cmd(
+        self,
+        cmd: str,
+        stdout_callback: Optional[Callable] = None,
+        check: bool = True,
+    ) -> None:
         # automatic updates restart between passes, so check before every command
         make_way_for_update(on_waiting=self.on_waiting)
 
@@ -196,7 +222,7 @@ class SystemUpdater:
             # Send status reports to stdout
             cmd += " -o APT::Status-Fd=1"
 
-            self._run(cmd)
+            self._run(cmd, stdout_callback=stdout_callback, check=check)
 
     def update(self) -> None:
         make_way_for_update(on_waiting=self.on_waiting)
@@ -213,3 +239,17 @@ class SystemUpdater:
 
     def upgrade(self) -> None:
         self._run_cmd("apt-get dist-upgrade -y")
+
+    def space_needed(self) -> int:
+        """Bytes the upgrade adds to the disk."""
+        output: list = []
+
+        def collect(line):
+            logger.info(line.rstrip())
+            output.append(line)
+
+        # exits 1 when it answers no
+        self._run_cmd(
+            "apt-get dist-upgrade --assume-no", stdout_callback=collect, check=False
+        )
+        return parse_space_needed("".join(output))

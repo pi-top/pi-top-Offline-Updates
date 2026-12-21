@@ -174,6 +174,20 @@ jobs:
           mkdir -p pi-top-usb-setup
           tar -xvf files-bookworm/pi-top-usb-setup-bookworm.tar.gz
           rm -rf files-*
+
+          # pi-topOS 3.0 reads 'updates'; only the app, which then tells
+          # the user that 3.0 can't be updated from a drive
+          mkdir -p pi-top-usb-setup/updates
+          cp pi-top-usb-setup/updates_bookworm/pi-top-usb-setup_*.deb pi-top-usb-setup/updates/
+          (
+            cd pi-top-usb-setup/updates
+            apt-ftparchive packages . > Packages
+            apt-ftparchive release . > Release
+            # devices without a network often have a wrong clock
+            sed -i "s|Date: .*|Date: $(date -R -u -d '2000-01-01')|g" Release
+            cat Packages
+          )
+
           tar -czvf pi-top-usb-setup.tar.gz pi-top-usb-setup
           ls -lhR
           rm -rf pi-top-usb-setup

@@ -27,6 +27,8 @@ from pi_top_usb_setup.operations import CoreOperations, MountPointOperations
 from pi_top_usb_setup.system_updater import SystemUpdater, resume_automatic_updates
 from pi_top_usb_setup.utils import (
     RestartingSystemdService,
+    drive_has_enough_free_space,
+    get_linux_distro,
     get_package_version,
     restart_service_and_skip_user_confirmation_dialog,
 )
@@ -35,6 +37,10 @@ logger = logging.getLogger(__name__)
 
 
 FONT_SIZE = 10
+# dpkg briefly keeps old and new files side by side, beyond apt's estimate
+UPGRADE_SPACE_MARGIN = 200 * 10**6
+# created by kernel and other package scripts that need a restart
+REBOOT_REQUIRED_FILE = "/run/reboot-required"
 
 
 class TextWithDots:
@@ -94,6 +100,38 @@ class AppErrors(Enum):
     SCRIPTS_ERROR = 7
     CERTIFICATE_INSTALLATION_ERROR = 8
     NETWORK_CONFIGURATION_ERROR = 9
+    UNSUPPORTED_OS = 10
+
+
+# Each fits the miniscreen in five lines, button prompt included
+ERROR_MESSAGES = {
+    AppErrors.NOT_ENOUGH_SPACE: "SD card is too full (E1). Free up space and try again.",
+    AppErrors.EXTRACTION: "Can't read the update file (E3). Download it again.",
+    AppErrors.CONFIGURATION_ERROR: "Couldn't apply settings (E4). Try again.",
+    AppErrors.ONBOARDING_ERROR: "First-time setup failed (E5). Restart and try again.",
+    AppErrors.COPY_ERROR: "Copying files failed (E6). Try again.",
+    AppErrors.SCRIPTS_ERROR: "A setup script failed (E7). Contact support.",
+    AppErrors.CERTIFICATE_INSTALLATION_ERROR: "Certificates failed (E8). Try again.",
+    AppErrors.NETWORK_CONFIGURATION_ERROR: "Wi-Fi setup failed (E9). Check the network and try again.",
+}
+# Restarting with an unfinished update can leave the pi-top unable to boot;
+# a retry finishes it first
+UPDATE_ERROR_MESSAGE = (
+    "Update failed (E2). Don't restart: press a button, then replug the USB drive."
+)
+UNSUPPORTED_OS_MESSAGE = (
+    "USB updates need pi-topOS 4 (E10). Press a button. Get it: pi-top.com/download"
+)
+
+
+def finish_message(error: AppErrors, restart: bool) -> str:
+    if error == AppErrors.UPDATE_ERROR:
+        return UPDATE_ERROR_MESSAGE
+    if error == AppErrors.UNSUPPORTED_OS:
+        return UNSUPPORTED_OS_MESSAGE
+    text = ERROR_MESSAGES.get(error, "Device setup is complete!")
+    prompt = "Press any button to restart." if restart else "Press any button to exit."
+    return f"{text} {prompt}"
 
 
 class RunSetupPage(Component, HasGutterIcons):
@@ -117,6 +155,7 @@ class RunSetupPage(Component, HasGutterIcons):
         )
 
         self.paused_automatic_updates = False
+        self.update_requires_reboot = False
         self.state_manager = None
         try:
             self.state_manager = StateManager("pi-top-usb-setup")
@@ -204,19 +243,16 @@ class RunSetupPage(Component, HasGutterIcons):
             self.core_operations.cleanup()
 
         if callable(self.on_complete):
-            message = "Device setup is complete! Press any button to exit."
-            if self.core_operations.requires_reboot:
-                message = (
-                    "Device setup is complete! Press any button to reboot the device!"
-                )
-            elif self.state.get("run_state") == RunStates.ERROR:
-                message = f"There was an error during setup: E{self.state.get('error').value}. Press any button to exit."
-                if self.state.get("error") == AppErrors.NOT_ENOUGH_SPACE:
-                    message = "There's not enough free space in your pi-top to continue. Press any button to exit"
+            error = AppErrors.NONE
+            if self.state.get("run_state") == RunStates.ERROR:
+                error = self.state.get("error")
+            requires_reboot = (
+                self.core_operations.requires_reboot or self.update_requires_reboot
+            ) and error not in (AppErrors.UPDATE_ERROR, AppErrors.UNSUPPORTED_OS)
             self.on_complete(
                 {
-                    "message": message,
-                    "requires_reboot": self.core_operations.requires_reboot,
+                    "message": finish_message(error, requires_reboot),
+                    "requires_reboot": requires_reboot,
                 }
             )
 
@@ -260,6 +296,12 @@ class RunSetupPage(Component, HasGutterIcons):
             logger.warning("Skipping system update due to system configuration...")
             return
 
+        if get_linux_distro() == "bullseye":
+            self.state.update(
+                {"run_state": RunStates.ERROR, "error": AppErrors.UNSUPPORTED_OS}
+            )
+            raise Exception("pi-topOS 3.0 can't be updated from a USB drive")
+
         try:
             updater = SystemUpdater(
                 apt_repository=str(self.extracted_fs.updates_folder()),
@@ -298,10 +340,23 @@ class RunSetupPage(Component, HasGutterIcons):
                 )
                 raise RestartingSystemdService
 
+            needed = updater.space_needed() + UPGRADE_SPACE_MARGIN
+            if not drive_has_enough_free_space(drive="/", space=needed):
+                self.state.update(
+                    {
+                        "run_state": RunStates.ERROR,
+                        "error": AppErrors.NOT_ENOUGH_SPACE,
+                    }
+                )
+                raise NotEnoughSpaceException(f"The update needs {needed} bytes")
+
             # Upgrade system
             updater.upgrade()
-            logger.info("Finished updating")
-        except RestartingSystemdService:
+            self.update_requires_reboot = os.path.exists(REBOOT_REQUIRED_FILE)
+            logger.info(
+                f"Finished updating; restart needed: {self.update_requires_reboot}"
+            )
+        except (RestartingSystemdService, NotEnoughSpaceException):
             raise
         except NotAnAptRepository as e:
             logger.warning(f"{e}")
