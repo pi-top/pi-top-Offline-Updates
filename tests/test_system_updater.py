@@ -258,19 +258,20 @@ def test_parse_space_needed(system_updater, line, expected):
     assert system_updater.parse_space_needed(output) == int(expected)
 
 
-def test_space_needed_asks_apt_and_tolerates_its_no(system_updater, updater):
+def test_space_needed_reads_all_of_apts_answer(system_updater, updater, mocker):
     instance, process = updater
-
-    def run(environment):
-        callback = process.call_args.kwargs["stdout_callback"]
-        callback(
-            "After this operation, 300 MB of additional disk space will be used.\n"
-        )
-        return 1
-
-    process.return_value.run.side_effect = run
+    run = mocker.patch.object(system_updater.subprocess, "run")
+    run.return_value.stdout = (
+        "After this operation, 300 MB of additional disk space will be used.\n"
+        "Do you want to continue? [Y/n] N\nAbort.\n"
+    )
+    run.return_value.returncode = 1
 
     assert instance.space_needed() == 300 * 10**6
-    assert commands(process)[0].startswith("apt-get dist-upgrade --assume-no ")
-    environment = process.return_value.run.call_args.kwargs["environment"]
-    assert environment["LC_ALL"] == "C"
+    system_updater.make_way_for_update.assert_called_once()
+    argv = run.call_args.args[0]
+    assert argv[:3] == ["apt-get", "dist-upgrade", "--assume-no"]
+    assert "Dir::Etc::sourceparts=-" in argv
+    assert "Dpkg::Options::=--force-confold" in argv
+    assert run.call_args.kwargs["env"]["LC_ALL"] == "C"
+    process.assert_not_called()

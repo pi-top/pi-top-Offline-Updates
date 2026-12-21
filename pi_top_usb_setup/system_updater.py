@@ -2,8 +2,10 @@ import fcntl
 import logging
 import os
 import re
+import subprocess
 import time
 from pathlib import Path
+from shlex import split
 from typing import Callable, Optional
 
 from pitop.common.command_runner import run_command
@@ -187,42 +189,32 @@ class SystemUpdater:
         else:
             logger.debug(f"Unsupported APT message type: {type}")
 
-    def _run(
-        self,
-        cmd: str,
-        stdout_callback: Optional[Callable] = None,
-        check: bool = True,
-    ) -> None:
+    def _run(self, cmd: str) -> None:
         env = os.environ.copy()
         env["DEBIAN_FRONTEND"] = "noninteractive"
-        env["LC_ALL"] = "C"
         exit_code = Process(
             cmd,
             timeout=3600,
             stderr_callback=self.on_error,
-            stdout_callback=stdout_callback or self._message_handler,
+            stdout_callback=self._message_handler,
         ).run(environment=env)
-        if check and exit_code != 0:
+        if exit_code != 0:
             raise Exception(f"Command '{cmd}' exited with code '{exit_code}'")
 
-    def _run_cmd(
-        self,
-        cmd: str,
-        stdout_callback: Optional[Callable] = None,
-        check: bool = True,
-    ) -> None:
+    @staticmethod
+    def _apt_command(cmd: str, apt_source: Optional[str]) -> str:
+        cmd += f" {APT_OPTIONS}"
+        if apt_source:
+            cmd += f' -o Dir::Etc::sourcelist="{apt_source}" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0"'
+        return cmd
+
+    def _run_cmd(self, cmd: str) -> None:
         # automatic updates restart between passes, so check before every command
         make_way_for_update(on_waiting=self.on_waiting)
 
         with CustomAptSource(self.apt_repository) as apt_source:
-            cmd += f" {APT_OPTIONS}"
-            if apt_source:
-                cmd += f' -o Dir::Etc::sourcelist="{apt_source}" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0"'
-
             # Send status reports to stdout
-            cmd += " -o APT::Status-Fd=1"
-
-            self._run(cmd, stdout_callback=stdout_callback, check=check)
+            self._run(self._apt_command(cmd, apt_source) + " -o APT::Status-Fd=1")
 
     def update(self) -> None:
         make_way_for_update(on_waiting=self.on_waiting)
@@ -242,14 +234,17 @@ class SystemUpdater:
 
     def space_needed(self) -> int:
         """Bytes the upgrade adds to the disk."""
-        output: list = []
-
-        def collect(line):
-            logger.info(line.rstrip())
-            output.append(line)
-
-        # exits 1 when it answers no
-        self._run_cmd(
-            "apt-get dist-upgrade --assume-no", stdout_callback=collect, check=False
-        )
-        return parse_space_needed("".join(output))
+        make_way_for_update(on_waiting=self.on_waiting)
+        with CustomAptSource(self.apt_repository) as apt_source:
+            cmd = self._apt_command("apt-get dist-upgrade --assume-no", apt_source)
+            # Process returns before its output is read, so read it here;
+            # this exits 1 when it answers no
+            result = subprocess.run(
+                split(cmd),
+                capture_output=True,
+                text=True,
+                timeout=600,
+                env={**os.environ, "DEBIAN_FRONTEND": "noninteractive", "LC_ALL": "C"},
+            )
+        logger.info(f"{cmd}: {result.stdout}")
+        return parse_space_needed(result.stdout)
