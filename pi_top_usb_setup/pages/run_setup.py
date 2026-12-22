@@ -161,6 +161,7 @@ class RunSetupPage(Component, HasGutterIcons):
 
         self.paused_automatic_updates = False
         self.update_requires_reboot = False
+        self.unsupported_os = False
         self.state_manager = None
         try:
             self.state_manager = StateManager("pi-top-usb-setup")
@@ -233,7 +234,12 @@ class RunSetupPage(Component, HasGutterIcons):
             # Finish onboarding if necessary
             self._complete_onboarding()
 
-            self.state.update({"run_state": RunStates.DONE})
+            if self.unsupported_os:
+                self.state.update(
+                    {"run_state": RunStates.ERROR, "error": AppErrors.UNSUPPORTED_OS}
+                )
+            else:
+                self.state.update({"run_state": RunStates.DONE})
         except RestartingSystemdService:
             # the restarted app resumes automatic updates when it's done
             logger.warning("Restarting systemd service, exiting ...")
@@ -301,12 +307,6 @@ class RunSetupPage(Component, HasGutterIcons):
             logger.warning("Skipping system update due to system configuration...")
             return
 
-        if get_linux_distro() == "bullseye":
-            self.state.update(
-                {"run_state": RunStates.ERROR, "error": AppErrors.UNSUPPORTED_OS}
-            )
-            raise Exception("pi-topOS 3.0 can't be updated from a USB drive")
-
         try:
             updater = SystemUpdater(
                 apt_repository=str(self.extracted_fs.updates_folder()),
@@ -318,6 +318,11 @@ class RunSetupPage(Component, HasGutterIcons):
                     {"waiting_for_other_update": waiting}
                 ),
             )
+            if get_linux_distro() == "bullseye":
+                # apply the drive's other settings, then say why nothing was updated
+                logger.warning("pi-topOS 3.0 can't be updated from a USB drive")
+                self.unsupported_os = True
+                return
             self.paused_automatic_updates = True
 
             version_before_update = get_package_version("pi-top-usb-setup")

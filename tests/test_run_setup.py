@@ -75,6 +75,7 @@ def page(run_setup, tmp_path):
     )
     page.paused_automatic_updates = False
     page.update_requires_reboot = False
+    page.unsupported_os = False
     page.on_complete = MagicMock()
     page.core_operations = MagicMock(requires_reboot=False)
     # a bundle that was already extracted on the USB drive
@@ -305,17 +306,38 @@ def test_not_enough_space_for_the_upgrade_stops_before_it(run_setup, page):
     assert message(page).startswith("SD card is too full (E1).")
 
 
-def test_pi_top_os_3_is_told_to_reinstall(run_setup, page):
+def test_pi_top_os_3_gets_the_other_settings_then_is_told_to_reinstall(run_setup, page):
     run_setup.get_linux_distro.return_value = "bullseye"
+    page._should_run = lambda stage: stage in (
+        run_setup.ConfigFileKeys.INSTALL_UPDATE,
+        run_setup.ConfigFileKeys.INSTALL_NETWORK,
+    )
 
     page.run_setup()
 
-    run_setup.SystemUpdater.assert_not_called()
+    run_setup.SystemUpdater.return_value.update.assert_not_called()
+    run_setup.SystemUpdater.return_value.upgrade.assert_not_called()
     run_setup.resume_automatic_updates.assert_not_called()
+    page.core_operations.set_network.assert_called_once()
     assert finish(page) == {
         "message": run_setup.UNSUPPORTED_OS_MESSAGE,
         "requires_reboot": False,
     }
+
+
+def test_pi_top_os_3_drive_with_nothing_for_it_just_applies_settings(run_setup, page):
+    # e.g. Further's Wi-Fi download, which only carries pi-topOS 4 packages
+    run_setup.get_linux_distro.return_value = "bullseye"
+    run_setup.SystemUpdater.side_effect = run_setup.NotAnAptRepository("none")
+    page._should_run = lambda stage: stage in (
+        run_setup.ConfigFileKeys.INSTALL_UPDATE,
+        run_setup.ConfigFileKeys.INSTALL_NETWORK,
+    )
+
+    page.run_setup()
+
+    page.core_operations.set_network.assert_called_once()
+    assert message(page).startswith("Device setup is complete!")
 
 
 def test_every_error_has_a_message_with_its_code(run_setup):
