@@ -16,6 +16,10 @@ a udev rule starts a systemd service that extracts the tarball and runs the setu
 The setup script updates the system using a local apt repository with the files in the USB drive,
 and the uses a JSON file to set the locales, language, keyboard layout and wi-fi network.
 
+The USB update takes priority over the device's automatic updates: they are paused while it runs
+and restarted when it's done. If an automatic update is already installing packages, the setup
+waits for it to finish, showing "Finishing another update" on the miniscreen.
+
 Each step of the setup process is optional and can be disabled by setting the corresponding
 key to `false` in the file located in `/var/lib/pi-top-usb-setup/state.cfg`.
 
