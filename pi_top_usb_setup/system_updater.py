@@ -225,8 +225,9 @@ class SystemUpdater:
         except Exception as e:
             logger.warning(f"{e}; continuing with the update")
         self._run_cmd("apt-get update")
-        # reinstalls a package an interrupted install left half-unpacked, from the drive
-        self._run_cmd("apt-get install -f -y")
+        # reinstalls a package an interrupted install left half-unpacked, from the drive;
+        # never by removing packages the drive can't put back
+        self._run_cmd("apt-get install -f -y --no-remove")
 
     def upgrade_package(self, package_name) -> None:
         self._run_cmd(f"apt-get install -y {package_name}")

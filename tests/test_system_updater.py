@@ -191,7 +191,7 @@ def test_update_makes_way_and_repairs_dpkg_before_apt(system_updater, updater):
     system_updater.make_way_for_update.assert_called()
     assert commands(process)[0] == "dpkg --configure -a --force-confdef --force-confold"
     assert commands(process)[1].startswith("apt-get update ")
-    assert commands(process)[2].startswith("apt-get install -f -y ")
+    assert commands(process)[2].startswith("apt-get install -f -y --no-remove ")
     assert 'Dir::Etc::sourceparts="-"' in commands(process)[2]
 
 
