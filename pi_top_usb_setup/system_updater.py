@@ -1,8 +1,11 @@
 import fcntl
 import logging
 import os
+import re
+import subprocess
 import time
 from pathlib import Path
+from shlex import split
 from typing import Callable, Optional
 
 from pitop.common.command_runner import run_command
@@ -31,6 +34,20 @@ APT_OPTIONS = (
     ' -o Dpkg::Options::="--force-confdef"'
     ' -o Dpkg::Options::="--force-confold"'
 )
+# apt's own estimate, printed before it asks to continue
+SPACE_ESTIMATE = re.compile(
+    r"After this operation, ([\d.,]+) ?([kMGT]?)B "
+    r"(of additional disk space will be used|disk space will be freed)"
+)
+SIZE_UNITS = {"": 1, "k": 10**3, "M": 10**6, "G": 10**9, "T": 10**12}
+
+
+def parse_space_needed(apt_output: str) -> int:
+    match = SPACE_ESTIMATE.search(apt_output)
+    if not match or match.group(3) == "disk space will be freed":
+        return 0
+    size = float(match.group(1).replace(",", ""))
+    return int(size * SIZE_UNITS[match.group(2)])
 
 
 def apt_is_locked() -> bool:
@@ -184,19 +201,20 @@ class SystemUpdater:
         if exit_code != 0:
             raise Exception(f"Command '{cmd}' exited with code '{exit_code}'")
 
+    @staticmethod
+    def _apt_command(cmd: str, apt_source: Optional[str]) -> str:
+        cmd += f" {APT_OPTIONS}"
+        if apt_source:
+            cmd += f' -o Dir::Etc::sourcelist="{apt_source}" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0"'
+        return cmd
+
     def _run_cmd(self, cmd: str) -> None:
         # automatic updates restart between passes, so check before every command
         make_way_for_update(on_waiting=self.on_waiting)
 
         with CustomAptSource(self.apt_repository) as apt_source:
-            cmd += f" {APT_OPTIONS}"
-            if apt_source:
-                cmd += f' -o Dir::Etc::sourcelist="{apt_source}" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0"'
-
             # Send status reports to stdout
-            cmd += " -o APT::Status-Fd=1"
-
-            self._run(cmd)
+            self._run(self._apt_command(cmd, apt_source) + " -o APT::Status-Fd=1")
 
     def update(self) -> None:
         make_way_for_update(on_waiting=self.on_waiting)
@@ -207,9 +225,29 @@ class SystemUpdater:
         except Exception as e:
             logger.warning(f"{e}; continuing with the update")
         self._run_cmd("apt-get update")
+        # reinstalls a package an interrupted install left half-unpacked, from the drive;
+        # never by removing packages the drive can't put back
+        self._run_cmd("apt-get install -f -y --no-remove")
 
     def upgrade_package(self, package_name) -> None:
         self._run_cmd(f"apt-get install -y {package_name}")
 
     def upgrade(self) -> None:
         self._run_cmd("apt-get dist-upgrade -y")
+
+    def space_needed(self) -> int:
+        """Bytes the upgrade adds to the disk."""
+        make_way_for_update(on_waiting=self.on_waiting)
+        with CustomAptSource(self.apt_repository) as apt_source:
+            cmd = self._apt_command("apt-get dist-upgrade --assume-no", apt_source)
+            # Process returns before its output is read, so read it here;
+            # this exits 1 when it answers no
+            result = subprocess.run(
+                split(cmd),
+                capture_output=True,
+                text=True,
+                timeout=600,
+                env={**os.environ, "DEBIAN_FRONTEND": "noninteractive", "LC_ALL": "C"},
+            )
+        logger.info(f"{cmd}: {result.stdout}")
+        return parse_space_needed(result.stdout)

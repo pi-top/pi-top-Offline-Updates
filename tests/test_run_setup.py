@@ -17,7 +17,7 @@ class FakeState:
 
 
 @pytest.fixture
-def run_setup(mocker):
+def run_setup(mocker, tmp_path_factory):
     # the pages subclass these, so they must be real classes
     class Component:
         pass
@@ -56,6 +56,12 @@ def run_setup(mocker):
     mocker.patch.object(module, "restart_service_and_skip_user_confirmation_dialog")
     mocker.patch.object(module, "get_package_version", return_value="1.0")
     mocker.patch.object(module, "SystemUpdater")
+    module.SystemUpdater.return_value.space_needed.return_value = 0
+    mocker.patch.object(module, "drive_has_enough_free_space", return_value=True)
+    mocker.patch.object(module, "get_linux_distro", return_value="bookworm")
+    mocker.patch.object(
+        module, "REBOOT_REQUIRED_FILE", str(tmp_path_factory.mktemp("run") / "reboot")
+    )
     yield module
     for name in [m for m in sys.modules if m.startswith("pi_top_usb_setup.pages")]:
         sys.modules.pop(name)
@@ -68,6 +74,8 @@ def page(run_setup, tmp_path):
         {"run_state": run_setup.RunStates.INIT, "error": run_setup.AppErrors.NONE}
     )
     page.paused_automatic_updates = False
+    page.update_requires_reboot = False
+    page.unsupported_os = False
     page.on_complete = MagicMock()
     page.core_operations = MagicMock(requires_reboot=False)
     # a bundle that was already extracted on the USB drive
@@ -225,3 +233,117 @@ def test_bundle_on_the_usb_drive_is_never_deleted(run_setup, page):
     page.run_setup()
 
     page.core_operations.cleanup.assert_not_called()
+
+
+def finish(page):
+    return page.on_complete.call_args.args[0]
+
+
+def test_kernel_update_asks_for_a_restart(run_setup, page):
+    def upgrade():
+        open(run_setup.REBOOT_REQUIRED_FILE, "w").close()
+
+    run_setup.SystemUpdater.return_value.upgrade.side_effect = upgrade
+
+    page.run_setup()
+
+    assert finish(page) == {
+        "message": "Device setup is complete! Remove the USB drive, then press any button to restart.",
+        "requires_reboot": True,
+    }
+
+
+def test_no_restart_when_nothing_needs_it(run_setup, page):
+    page.run_setup()
+
+    assert finish(page) == {
+        "message": "Device setup is complete! Remove the USB drive, then press any button to exit.",
+        "requires_reboot": False,
+    }
+
+
+def test_failed_update_never_restarts(run_setup, page):
+    open(run_setup.REBOOT_REQUIRED_FILE, "w").close()
+    page.core_operations.requires_reboot = True
+    run_setup.SystemUpdater.return_value.upgrade.side_effect = Exception("boom")
+
+    page.run_setup()
+
+    assert finish(page) == {
+        "message": run_setup.UPDATE_ERROR_MESSAGE,
+        "requires_reboot": False,
+    }
+
+
+def test_restart_still_offered_when_a_later_stage_fails(run_setup, page):
+    page._should_run = lambda stage: stage in (
+        run_setup.ConfigFileKeys.INSTALL_UPDATE,
+        run_setup.ConfigFileKeys.RUN_SCRIPTS,
+    )
+    run_setup.SystemUpdater.return_value.upgrade.side_effect = lambda: open(
+        run_setup.REBOOT_REQUIRED_FILE, "w"
+    ).close()
+    page.core_operations.run_scripts.side_effect = Exception("boom")
+
+    page.run_setup()
+
+    assert finish(page) == {
+        "message": "A setup script failed (E7). Contact support. Press any button to restart.",
+        "requires_reboot": True,
+    }
+
+
+def test_not_enough_space_for_the_upgrade_stops_before_it(run_setup, page):
+    run_setup.SystemUpdater.return_value.space_needed.return_value = 900 * 10**6
+    run_setup.drive_has_enough_free_space.return_value = False
+
+    page.run_setup()
+
+    run_setup.drive_has_enough_free_space.assert_called_once_with(
+        drive="/", space=900 * 10**6 + run_setup.UPGRADE_SPACE_MARGIN
+    )
+    run_setup.SystemUpdater.return_value.upgrade.assert_not_called()
+    assert message(page).startswith("SD card is too full (E1).")
+
+
+def test_pi_top_os_3_gets_the_other_settings_then_is_told_to_reinstall(run_setup, page):
+    run_setup.get_linux_distro.return_value = "bullseye"
+    page._should_run = lambda stage: stage in (
+        run_setup.ConfigFileKeys.INSTALL_UPDATE,
+        run_setup.ConfigFileKeys.INSTALL_NETWORK,
+    )
+
+    page.run_setup()
+
+    run_setup.SystemUpdater.return_value.update.assert_not_called()
+    run_setup.SystemUpdater.return_value.upgrade.assert_not_called()
+    run_setup.resume_automatic_updates.assert_not_called()
+    page.core_operations.set_network.assert_called_once()
+    assert finish(page) == {
+        "message": run_setup.UNSUPPORTED_OS_MESSAGE,
+        "requires_reboot": False,
+    }
+
+
+def test_pi_top_os_3_drive_with_nothing_for_it_just_applies_settings(run_setup, page):
+    # e.g. Further's Wi-Fi download, which only carries pi-topOS 4 packages
+    run_setup.get_linux_distro.return_value = "bullseye"
+    run_setup.SystemUpdater.side_effect = run_setup.NotAnAptRepository("none")
+    page._should_run = lambda stage: stage in (
+        run_setup.ConfigFileKeys.INSTALL_UPDATE,
+        run_setup.ConfigFileKeys.INSTALL_NETWORK,
+    )
+
+    page.run_setup()
+
+    page.core_operations.set_network.assert_called_once()
+    assert message(page).startswith("Device setup is complete!")
+
+
+def test_every_error_has_a_message_with_its_code(run_setup):
+    for error in run_setup.AppErrors:
+        text = run_setup.finish_message(error, restart=False)
+        if error == run_setup.AppErrors.NONE:
+            assert text.startswith("Device setup is complete!")
+        else:
+            assert f"(E{error.value})" in text

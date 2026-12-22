@@ -35,7 +35,7 @@ def test_extraction_dir_is_recognised(file_structure):
     [
         # USB drives are mounted in the temp dir by the udev handler
         os.path.join(gettempdir(), "sda1"),
-        # extraction dirs of older versions
+        # an older version's name, without a bundle in it
         os.path.join(gettempdir(), "tmpab12cd34"),
         os.path.join(gettempdir(), "pt-usb-setup-x", "nested"),
         "/media/pi/pt-usb-setup-drive",
@@ -44,6 +44,33 @@ def test_extraction_dir_is_recognised(file_structure):
 )
 def test_other_directories_are_never_extraction_dirs(file_structure, directory):
     assert not file_structure.is_extraction_dir(directory)
+
+
+@pytest.fixture
+def old_extraction_dir():
+    """What versions before 0.4.1 extract into and hand over on restart"""
+    from tempfile import mkdtemp
+
+    directory = Path(mkdtemp())
+    (directory / "pi-top-usb-setup").mkdir()
+    yield directory
+    import shutil
+
+    shutil.rmtree(directory, ignore_errors=True)
+
+
+def test_an_older_versions_extraction_dir_is_recognised(
+    file_structure, old_extraction_dir
+):
+    assert old_extraction_dir.name.startswith("tmp")
+    assert file_structure.is_extraction_dir(str(old_extraction_dir))
+
+
+def test_a_drive_mounted_where_an_older_version_extracts_is_not(
+    file_structure, old_extraction_dir, mocker
+):
+    mocker.patch.object(file_structure.os.path, "ismount", return_value=True)
+    assert not file_structure.is_extraction_dir(str(old_extraction_dir))
 
 
 def test_resolve_directory_keeps_a_valid_directory(file_structure, extracted):

@@ -191,6 +191,8 @@ def test_update_makes_way_and_repairs_dpkg_before_apt(system_updater, updater):
     system_updater.make_way_for_update.assert_called()
     assert commands(process)[0] == "dpkg --configure -a --force-confdef --force-confold"
     assert commands(process)[1].startswith("apt-get update ")
+    assert commands(process)[2].startswith("apt-get install -f -y --no-remove ")
+    assert 'Dir::Etc::sourceparts="-"' in commands(process)[2]
 
 
 @pytest.mark.parametrize(
@@ -205,7 +207,7 @@ def test_apt_commands_wait_for_the_lock_and_keep_old_conffiles(
 
     apt_cmd = commands(process)[-1]
     # every apt command makes way first; update() also does before dpkg
-    expected = 2 if method == "update" else 1
+    expected = 3 if method == "update" else 1
     assert system_updater.make_way_for_update.call_count == expected
     assert "-o DPkg::Lock::Timeout=600" in apt_cmd
     assert '-o Dpkg::Options::="--force-confold"' in apt_cmd
@@ -215,11 +217,12 @@ def test_apt_commands_wait_for_the_lock_and_keep_old_conffiles(
 
 def test_update_carries_on_when_dpkg_configure_fails(system_updater, updater):
     instance, process = updater
-    process.return_value.run.side_effect = [1, 0]
+    process.return_value.run.side_effect = [1, 0, 0]
 
     instance.update()
 
     assert commands(process)[1].startswith("apt-get update ")
+    assert commands(process)[2].startswith("apt-get install -f -y ")
 
 
 def test_failed_command_raises(updater):
@@ -228,3 +231,50 @@ def test_failed_command_raises(updater):
 
     with pytest.raises(Exception, match="exited with code '100'"):
         instance.upgrade()
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [
+        (
+            "After this operation, 1567 MB of additional disk space will be used.",
+            1567 * 10**6,
+        ),
+        ("After this operation, 12.5 kB of additional disk space will be used.", 12500),
+        (
+            "After this operation, 1,234 kB of additional disk space will be used.",
+            1234000,
+        ),
+        (
+            "After this operation, 2.1 GB of additional disk space will be used.",
+            2.1 * 10**9,
+        ),
+        ("After this operation, 512 B of additional disk space will be used.", 512),
+        ("After this operation, 210 MB disk space will be freed.", 0),
+        ("0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.", 0),
+    ],
+)
+def test_parse_space_needed(system_updater, line, expected):
+    output = (
+        f"Reading package lists...\n{line}\nDo you want to continue? [Y/n] N\nAbort.\n"
+    )
+    assert system_updater.parse_space_needed(output) == int(expected)
+
+
+def test_space_needed_reads_all_of_apts_answer(system_updater, updater, mocker):
+    instance, process = updater
+    run = mocker.patch.object(system_updater.subprocess, "run")
+    run.return_value.stdout = (
+        "After this operation, 300 MB of additional disk space will be used.\n"
+        "Do you want to continue? [Y/n] N\nAbort.\n"
+    )
+    run.return_value.returncode = 1
+
+    assert instance.space_needed() == 300 * 10**6
+    system_updater.make_way_for_update.assert_called_once()
+    argv = run.call_args.args[0]
+    assert argv[:3] == ["apt-get", "dist-upgrade", "--assume-no"]
+    assert "Dir::Etc::sourceparts=-" in argv
+    assert "Dpkg::Options::=--force-confold" in argv
+    assert run.call_args.kwargs["env"]["LC_ALL"] == "C"
+    process.assert_not_called()
