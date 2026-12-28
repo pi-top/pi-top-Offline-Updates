@@ -1,10 +1,15 @@
 [Unit]
 Description=pi-top USB Setup
 Documentation=https://knowledgebase.pi-top.com/knowledge
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
 Restart=no
+# exit code 75: the miniscreen couldn't be opened, try again
+RestartForceExitStatus=75
+RestartSec=2
 Environment="FLAGS=%I"
 Environment="PYTHONUNBUFFERED=1"
 Environment="PYTHONDONTWRITEBYTECODE=1"

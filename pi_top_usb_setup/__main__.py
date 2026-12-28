@@ -1,17 +1,21 @@
 import logging
 import os
+import sys
 from signal import pause
 
 import click
 import click_logging
 from pitop.common.command_runner import run_command
 
-from pi_top_usb_setup.app import UsbSetupApp
+from pi_top_usb_setup.app import MiniscreenUnavailable, UsbSetupApp
 from pi_top_usb_setup.file_structure import MountPointStructure, UsbSetupStructure
 
 logger = logging.getLogger()
 click_logging.basic_config(logger)
 logger.setLevel(logging.INFO)
+
+# pt-usb-setup@.service restarts on this code (RestartForceExitStatus)
+EXIT_RETRY = 75
 
 
 def is_device(path: str) -> bool:
@@ -63,7 +67,14 @@ def main(
     if mount_point:
         os.environ["PT_USB_SETUP_MOUNT_POINT"] = mount_point
 
-    app = UsbSetupApp()
+    try:
+        app = UsbSetupApp()
+    except MiniscreenUnavailable as e:
+        logger.error(f"Couldn't open the miniscreen: {e}; exiting to be restarted")
+        sys.stdout.flush()
+        sys.stderr.flush()
+        # a failed attempt can leave threads and the miniscreen lock behind
+        os._exit(EXIT_RETRY)
     app.start()
     pause()
 
