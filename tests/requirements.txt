@@ -3,3 +3,4 @@ pytest-cov
 pytest-mock
 pytest-xdist
 codecov
+click >= 7.1.2
