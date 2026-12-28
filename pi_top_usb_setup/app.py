@@ -10,9 +10,16 @@ from .root import RootComponent
 logger = logging.getLogger(__name__)
 
 
+class MiniscreenUnavailable(Exception):
+    pass
+
+
 class UsbSetupApp(BaseApp):
     def __init__(self):
-        self.miniscreen = Pitop().miniscreen
+        try:
+            self.miniscreen = Pitop().miniscreen
+        except Exception as e:
+            raise MiniscreenUnavailable(str(e)) from e
 
         self.miniscreen.select_button.when_released = self.create_button_handler(
             lambda: self.root.handle_button(ButtonEvents.SELECT_RELEASE)
