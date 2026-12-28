@@ -1,3 +1,9 @@
+pi-top-usb-setup-src (0.5.1-1) bookworm; urgency=medium
+
+  * Restart the USB setup app when the miniscreen can't be opened (#62)
+
+ -- pi-top <deb-maintainers@pi-top.com>  Mon, 28 Dec 2026 19:46:04 +0000
+
 pi-top-usb-setup-src (0.5.0-1) bookworm; urgency=medium
 
   * Name GitHub releases after their tag and add changelog notes (#55)
